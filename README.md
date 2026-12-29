@@ -36,7 +36,7 @@ Cualquiera con el link podría abrirla. Si quieres protegerla, en Vercel ve a **
 
 ## Cómo funciona el pacto
 
-**Hábitos.** Cada uno agrega los suyos. Solo el dueño puede marcarlos. Se puede marcar hoy y corregir los últimos 7 días tocando los puntitos.
+**Hábitos.** Cada uno agrega los suyos. Solo el dueño puede marcarlos. Se puede marcar hoy y corregir los últimos 7 días tocando los puntitos. Al crear un hábito se elige si es **diario** o **semanal** (no se puede cambiar después).
 
 **Racha.** Es la cantidad de días que efectivamente marcaste desde que empezó. Si haces el hábito el jueves, el viernes y el lunes (con el fin de semana libre), la racha es de 3. Hoy suma solo cuando lo marcas.
 
@@ -44,14 +44,16 @@ Cualquiera con el link podría abrirla. Si quieres protegerla, en Vercel ve a **
 - *Días libres fijos*: por ejemplo sábado y domingo para leer. Esos días no cuentan como fallo y además reinician el margen.
 - *Margen*: cuántos días seguidos se puede saltar sin perder la racha. Si te pasas, la racha se corta. El día de hoy nunca corta la racha, porque todavía hay tiempo.
 
+**Hábitos semanales.** Basta hacerlos una vez por semana (de lunes a domingo), el día que quieras. Puedes hacerlos más veces, pero eso no adelanta la semana siguiente. La racha se cuenta en semanas y solo se corta cuando termina una semana entera sin hacerlo; la semana actual y la primera (aunque empieces un sábado) nunca la cortan. No tienen días libres ni margen.
+
 **Premios.** Al crear un hábito se elige si tiene premios (no se puede cambiar después). Un hábito sin premios sirve para seguir la racha: no tiene camino de regalos ni regalo final, pero sí castigo si te rindes.
 
-**Regalos.** Cada hábito con premios tiene su propio camino: cada día marcado suma un día. Los regalos llegan a los 7 días, 15 días, 1 mes, 3 meses, 6 meses y 1 año marcados (y después cada año). Se pueden cambiar en Ajustes, con su nombre y una idea o presupuesto.
+**Regalos.** Cada hábito con premios tiene su propio camino: cada día marcado suma un día. Los regalos llegan a los 7 días, 15 días, 1 mes, 3 meses, 6 meses y 1 año marcados (y después cada año). En los semanales, cada semana cumplida vale 7 días, así que los regalos llegan en el mismo tiempo: a la semana 1, 3, 5, 13, 26 y 53. Se pueden cambiar en Ajustes, con su nombre y una idea o presupuesto.
 
 **Perder una racha.** Si se corta la racha de un hábito, su camino vuelve al último regalo que alcanzó, pero los regalos ya ganados se mantienen. Los hábitos abandonados no generan regalos.
 
 **Terminar un hábito.**
-- *Lo logré*: disponible desde los 30 días de racha (ajustable). Si el hábito tiene premios, recibes un último regalo del nivel de tu racha.
+- *Lo logré*: disponible desde los 30 días de racha (ajustable; en los semanales, 5 semanas). Si el hábito tiene premios, recibes un último regalo del nivel de tu racha.
 - *Me rindo*: pagas un castigo a la otra persona. Elige entre hacerle un regalo del nivel del tiempo que llevabas, o girar la ruleta de castigos (editable en Ajustes).
 
 Todo lo pendiente aparece en **Por entregar**, y se marca como entregado cuando se da.
