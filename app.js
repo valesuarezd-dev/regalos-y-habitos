@@ -90,7 +90,7 @@ function migrate(s) {
     ...s,
     people: { a: { ...d.people.a, ...(s.people?.a || {}) }, b: { ...d.people.b, ...(s.people?.b || {}) } },
     settings,
-    habits: Array.isArray(s.habits) ? s.habits.map((h) => ({ ...h, rewards: h.rewards !== false })) : [],
+    habits: Array.isArray(s.habits) ? s.habits.map((h) => ({ ...h, rewards: h.rewards !== false, freq: h.freq === 'weekly' ? 'weekly' : 'daily' })) : [],
     rewards,
     debts: Array.isArray(s.debts) ? s.debts : [],
     log: Array.isArray(s.log) ? s.log : [],
@@ -129,9 +129,14 @@ const rewardKey = (habitId, days) => `${habitId}:${days}`;
    Día libre fijo -> no suma ni corta, y también reinicia el contador de fallos.
    Día sin hacer -> no suma; suma un fallo y, si se pasa del margen, la racha se corta.
    El día de hoy nunca corta la racha: todavía queda tiempo para hacerlo.
-   La racha es la cantidad de días marcados desde que empezó. */
+   La racha es la cantidad de días marcados desde que empezó.
+   Los hábitos semanales siguen otra regla: ver weeklyTimeline(). */
+const isWeekly = (h) => h.freq === 'weekly';
+const timelineEnd = (h, t) => (h.status !== 'active' && h.endedAt ? (h.endedAt < t ? h.endedAt : t) : t);
+
 function timeline(h, t = today()) {
-  const end = h.status !== 'active' && h.endedAt ? (h.endedAt < t ? h.endedAt : t) : t;
+  if (isWeekly(h)) return weeklyTimeline(h, t);
+  const end = timelineEnd(h, t);
   const rest = new Set(h.restDays || []);
   const maxMiss = Math.max(0, Number(h.maxMiss) || 0);
   const checks = h.checks || {};
@@ -177,9 +182,71 @@ function timeline(h, t = today()) {
   };
 }
 
+/* ---------- racha de un hábito semanal ----------
+   La semana va de lunes a domingo. Basta marcar un día de la semana para cumplirla;
+   marcar más días no adelanta la semana siguiente.
+   Una semana terminada sin marcas corta la racha (en su domingo).
+   La semana actual nunca corta la racha, y la primera tampoco, aunque quede vacía.
+   La racha es la cantidad de semanas cumplidas. */
+const weekStart = (s) => addDays(s, -((weekday(s) + 6) % 7));
+
+function weeklyTimeline(h, t) {
+  const end = timelineEnd(h, t);
+  const checks = h.checks || {};
+  let alive = true;
+  let lastBreak = null;
+  let streak = 0;
+  let doneWeek = false;
+  const dayState = {};
+
+  for (let ws = weekStart(h.start); ws <= end; ws = addDays(ws, 7)) {
+    const we = addDays(ws, 6);
+    const days = [];
+    for (let d = ws < h.start ? h.start : ws; d <= we && d <= end; d = addDays(d, 1)) days.push(d);
+    const current = we >= end;
+    if (days.some((d) => checks[d])) {
+      if (!alive) { alive = true; streak = 0; }
+      streak++;
+      if (current) doneWeek = true;
+      for (const d of days) dayState[d] = checks[d] ? 'done' : 'rest';
+    } else if (current) {
+      for (const d of days) dayState[d] = 'pending';
+    } else if (ws <= h.start || !alive) {
+      for (const d of days) dayState[d] = alive ? 'rest' : 'off';
+    } else {
+      alive = false;
+      streak = 0;
+      lastBreak = we;
+      for (const d of days) dayState[d] = d === we ? 'break' : 'off';
+    }
+  }
+
+  return {
+    weekly: true, alive, streak, lastBreak, dayState, doneWeek,
+    atRisk: alive && !doneWeek && weekday(end) === 0,
+    doneToday: !!checks[t],
+    restToday: false,
+    misses: 0, maxMiss: 0, margin: 0,
+  };
+}
+
+/* La racha en días, para comparar con los hitos: cada semana cumplida vale 7 días. */
+const streakDays = (tl) => (tl.weekly ? tl.streak * 7 : tl.streak);
+const streakText = (tl) => (tl.weekly
+  ? `${tl.streak} ${plural(tl.streak, 'semana', 'semanas')}`
+  : `${tl.streak} ${plural(tl.streak, 'día', 'días')}`);
+// Texto de un hito según el tipo de hábito: «15 días marcados» o «3 semanas cumplidas».
+function milestoneText(h, days) {
+  if (!h || !isWeekly(h)) return `${days} ${plural(days, 'día marcado', 'días marcados')}`;
+  const w = Math.ceil(days / 7);
+  return `${w} ${plural(w, 'semana cumplida', 'semanas cumplidas')}`;
+}
+
 /* ---------- camino de regalos de un hábito ----------
-   Cada día marcado suma 1 día de progreso.
-   Si la racha se corta, el progreso vuelve al último regalo alcanzado.
+   Cada día marcado suma 1 día de progreso. En los semanales, cada semana cumplida
+   suma 7 días (al marcar el primer día de esa semana).
+   Si la racha se corta, el progreso vuelve al último regalo alcanzado
+   (en los semanales, a la semana completa anterior a ese regalo).
    Los hábitos sin premios o abandonados no generan regalos. */
 const hasRewards = (h) => h.rewards !== false && h.status !== 'quit';
 
@@ -189,12 +256,20 @@ function progress(h, t = today()) {
   let base = 0;
   let next = 0;
   const reached = [];
+  const weekly = isWeekly(h);
+  let counted = null;
   if (hasRewards(h)) {
     for (let d = h.start; d <= t; d = addDays(d, 1)) {
       const st = tl.dayState[d];
-      if (st === 'break') points = base;
+      if (st === 'break') points = weekly ? Math.floor(base / 7) * 7 : base;
       if (st !== 'done') continue;
-      points++;
+      if (weekly) {
+        if (weekStart(d) === counted) continue;
+        counted = weekStart(d);
+        points += 7;
+      } else {
+        points++;
+      }
       while (points >= milestone(next).days) {
         const m = milestone(next);
         reached.push({ days: m.days, name: m.name, idea: m.idea, date: d });
@@ -364,7 +439,7 @@ function celebrateUnseen() {
     <div class="celebrate p-${p}">
       <div class="big-gift" aria-hidden="true"><span class="base"></span><span class="lid"></span></div>
       <h2>${mine ? `¡Desbloqueaste «${esc(r.name)}»!` : `¡${esc(state.people[p].name)} desbloqueó «${esc(r.name)}»!`}</h2>
-      <p>${r.days} días marcados en «${esc(r.habitName)}». ${mine ? `${esc(giver)} te debe un regalo.` : 'Te toca regalarle algo.'}</p>
+      <p>${esc(milestoneText(state.habits.find((h) => h.id === r.habitId), r.days))} en «${esc(r.habitName)}». ${mine ? `${esc(giver)} te debe un regalo.` : 'Te toca regalarle algo.'}</p>
       ${r.idea ? `<p class="hint">Idea: ${esc(r.idea)}</p>` : ''}
       ${extra}
       <div class="dlg-actions" style="justify-content:center"><button class="btn primary" data-action="close" autofocus>Genial</button></div>
@@ -438,15 +513,22 @@ function pathHTML(h, pr) {
     const st = rec ? (rec.deliveredAt ? 'delivered' : 'reached') : reachedDays.has(m.days) ? 'reached' : i === pr.next ? 'next' : 'future';
     const size = Math.min(46, 20 + i * 5);
     const status = st === 'delivered' ? ', entregado' : st === 'reached' ? ', por entregar' : '';
-    return `<div class="gift s-${st}" style="left:${pos[i].toFixed(2)}%;--s:${size}px" title="${esc(`${m.name}, a los ${m.days} días marcados${status}`)}">
+    return `<div class="gift s-${st}" style="left:${pos[i].toFixed(2)}%;--s:${size}px" title="${esc(`${m.name}, ${isWeekly(h) ? 'a las' : 'a los'} ${milestoneText(h, m.days)}${status}`)}">
       <span class="box"></span><span class="lbl">${esc(shortLabel(m.days))}</span></div>`;
   }).join('');
 
   const nm = milestone(pr.next);
-  const days = Math.max(1, nm.days - pr.points);
-  const nextText = `${days === 1 ? 'Falta 1 día marcado' : `Faltan ${days} días marcados`} para «${esc(nm.name)}», el regalo de ${esc(daysLabel(nm.days))}.`
-    + (pr.tl.alive ? '' : ' La racha está cortada: márcalo para volver a avanzar.');
-  const pts = `${pr.points} ${plural(pr.points, 'día marcado', 'días marcados')}`;
+  let nextText;
+  if (isWeekly(h)) {
+    const weeks = Math.max(1, Math.ceil((nm.days - pr.points) / 7));
+    nextText = `${weeks === 1 ? 'Falta 1 semana' : `Faltan ${weeks} semanas`} para «${esc(nm.name)}», el regalo de ${esc(daysLabel(nm.days))}.`
+      + (pr.tl.alive ? '' : ' La racha está cortada: hazlo esta semana para volver a avanzar.');
+  } else {
+    const days = Math.max(1, nm.days - pr.points);
+    nextText = `${days === 1 ? 'Falta 1 día marcado' : `Faltan ${days} días marcados`} para «${esc(nm.name)}», el regalo de ${esc(daysLabel(nm.days))}.`
+      + (pr.tl.alive ? '' : ' La racha está cortada: márcalo para volver a avanzar.');
+  }
+  const pts = milestoneText(h, pr.points);
 
   return `<div class="path p-${p}">
     <div class="path-head"><h3>${esc(h.emoji || '✨')} ${esc(h.name)}</h3><p>${pts}</p></div>
@@ -461,6 +543,13 @@ function pathHTML(h, pr) {
 
 function rulesText(h) {
   const parts = [];
+  if (isWeekly(h)) {
+    parts.push('una vez por semana (lun a dom)');
+    if (h.rewards === false) parts.push('sin premios');
+    parts.push(`desde el ${fmtDate(h.start)}`);
+    const s = parts.join('; ');
+    return s.charAt(0).toUpperCase() + s.slice(1) + '.';
+  }
   const rest = WEEK_ORDER.filter((d) => (h.restDays || []).includes(d)).map((d) => DAY_SHORT[d]);
   if (rest.length) parts.push(`Libres: ${rest.join(', ')}`);
   const m = Number(h.maxMiss) || 0;
@@ -473,7 +562,17 @@ function rulesText(h) {
 
 function statusText(h, tl, mine) {
   const you = mine ? 'te' : 'le';
-  const d = `${tl.streak} ${plural(tl.streak, 'día', 'días')}`;
+  const d = streakText(tl);
+  if (tl.weekly) {
+    if (!tl.alive) {
+      return tl.lastBreak
+        ? `La racha se cortó la semana del ${fmtDate(weekStart(tl.lastBreak))}. ${mine ? 'Hazlo esta semana' : 'Si lo hace esta semana'} para empezar una nueva.`
+        : 'Sin racha activa.';
+    }
+    if (tl.doneWeek) return `Hecho esta semana. Racha de ${d}.`;
+    if (tl.atRisk) return `Hoy es el último día de la semana para no perder la racha de ${d}.`;
+    return `Racha de ${d}. Esta semana todavía no ${mine ? 'lo haces: tienes' : 'lo hace: tiene'} hasta el domingo.`;
+  }
   if (!tl.alive) {
     return tl.lastBreak
       ? `La racha se cortó el ${fmtDate(tl.lastBreak)}. ${mine ? 'Márcalo hoy' : 'Si lo marca hoy'} para empezar una nueva.`
@@ -494,18 +593,21 @@ function habitHTML(h, t) {
   if (tl.alive && tl.atRisk && !tl.doneToday) cls.push('is-risk');
   if (!tl.alive) cls.push('is-broken');
 
+  const labels = tl.weekly
+    ? { done: 'hecho', rest: 'semana cumplida', break: 'semana sin hacerlo: se cortó la racha', pending: 'pendiente esta semana', off: 'sin racha', none: 'antes de empezar' }
+    : { done: 'hecho', rest: 'día libre', miss: 'saltado, dentro del margen', break: 'se cortó la racha', pending: 'pendiente', off: 'sin racha', none: 'antes de empezar' };
   let dots = '';
   for (let i = 13; i >= 0; i--) {
     const d = addDays(t, -i);
     const st = d < h.start ? 'none' : tl.dayState[d] || 'none';
-    const label = { done: 'hecho', rest: 'día libre', miss: 'saltado, dentro del margen', break: 'se cortó la racha', pending: 'pendiente', off: 'sin racha', none: 'antes de empezar' }[st];
-    const title = `${DAY_SHORT[weekday(d)]} ${fmtDate(d)}: ${label}`;
+    const title = `${DAY_SHORT[weekday(d)]} ${fmtDate(d)}: ${labels[st]}`;
     const inner = `<i></i>${DAY_LETTER[weekday(d)]}`;
-    const today_ = i === 0 ? ' is-today' : '';
+    // En los semanales, una línea separa cada semana (antes de cada lunes).
+    const extra = (i === 0 ? ' is-today' : '') + (tl.weekly && i < 13 && weekday(d) === 1 ? ' wk-start' : '');
     if (mine && i <= 7 && d >= h.start) {
-      dots += `<button class="day s-${st}${today_}" data-action="dot" data-id="${h.id}" data-date="${d}" title="${esc(title)}" aria-label="${esc(title)}. Cambiar">${inner}</button>`;
+      dots += `<button class="day s-${st}${extra}" data-action="dot" data-id="${h.id}" data-date="${d}" title="${esc(title)}" aria-label="${esc(title)}. Cambiar">${inner}</button>`;
     } else {
-      dots += `<span class="day s-${st}${today_}" title="${esc(title)}">${inner}</span>`;
+      dots += `<span class="day s-${st}${extra}" title="${esc(title)}">${inner}</span>`;
     }
   }
 
@@ -642,14 +744,36 @@ function weekdayChips(selected) {
   return WEEK_ORDER.map((d) => `<label class="chip"><input type="checkbox" name="rest" value="${d}" ${selected.includes(d) ? 'checked' : ''}><span>${DAY_SHORT[d]}</span></label>`).join('');
 }
 
-function openHabitForm(id) {
+// Primer paso al crear un hábito: elegir si es diario o semanal.
+function openFreqPicker() {
+  openDialog(`
+    <h2>Nuevo hábito</h2>
+    <p class="dlg-lead">¿Cada cuánto lo quieres hacer? No se puede cambiar después.</p>
+    <div class="choice">
+      <h3>Diario</h3>
+      <p>Toca todos los días, con días libres fijos y un margen de días que te puedes saltar.</p>
+      <button class="btn primary" data-action="new-habit-freq" data-freq="daily" autofocus>Diario</button>
+    </div>
+    <div class="choice">
+      <h3>Semanal</h3>
+      <p>Basta hacerlo una vez por semana (de lunes a domingo), el día que quieras.</p>
+      <button class="btn primary" data-action="new-habit-freq" data-freq="weekly">Semanal</button>
+    </div>
+    <div class="dlg-actions"><button class="btn" data-action="close">Cancelar</button></div>`);
+}
+
+function openHabitForm(id, newFreq) {
   const h = id ? state.habits.find((x) => x.id === id) : null;
   const t = today();
   const owner = h?.owner || me || 'a';
+  const weekly = h ? isWeekly(h) : newFreq === 'weekly';
+  const freqName = weekly ? 'Semanal (una vez por semana, de lunes a domingo)' : 'Diario';
   openDialog(`
     <form data-form="habit">
-      <h2>${h ? 'Editar hábito' : 'Nuevo hábito'}</h2>
+      <h2>${h ? 'Editar hábito' : weekly ? 'Nuevo hábito semanal' : 'Nuevo hábito diario'}</h2>
       <input type="hidden" name="id" value="${esc(h?.id || '')}">
+      <input type="hidden" name="freq" value="${weekly ? 'weekly' : 'daily'}">
+      ${h ? `<p class="hint">${esc(freqName)}. No se puede cambiar.</p>` : ''}
       <div class="row">
         <label class="field narrow"><span>Emoji</span><input type="text" name="emoji" maxlength="8" value="${esc(h?.emoji || '📚')}"></label>
         <label class="field"><span>¿Qué hábito?</span><input type="text" name="name" required maxlength="60" placeholder="Leer 20 minutos" value="${esc(h?.name || '')}" ${h ? '' : 'autofocus'}></label>
@@ -661,13 +785,14 @@ function openHabitForm(id) {
       ${h
         ? `<p class="hint">${h.rewards === false ? 'Sin premios.' : 'Con premios.'} Esto se elige al crear el hábito y no se puede cambiar.</p>`
         : `<label class="radio"><input type="checkbox" name="rewards" checked><span>Este hábito tiene premios<small class="hint" style="margin-top:2px">Si no, igual se sigue la racha y hay castigo al rendirse, pero no hay camino de regalos ni regalo final. No se puede cambiar después.</small></span></label>`}
+      ${weekly ? '<p class="hint">Basta marcarlo un día de cada semana. La racha se corta si pasa una semana entera sin hacerlo.</p>' : `
       <fieldset class="field"><legend>Días libres fijos</legend>
         <div class="chips">${weekdayChips(h?.restDays || [])}</div>
         <small>Esos días no hace falta hacerlo y no cuentan como fallo.</small>
       </fieldset>
       <label class="field"><span>Días seguidos que se puede saltar sin perder la racha</span>
         <input type="number" name="maxMiss" min="0" max="14" step="1" value="${esc(h?.maxMiss ?? 1)}" inputmode="numeric"></label>
-      <p class="hint">Por ejemplo, para leer sin presión el fin de semana: marca sáb y dom como libres, o deja 2 días de margen para que se pueda saltar cualquier par de días.</p>
+      <p class="hint">Por ejemplo, para leer sin presión el fin de semana: marca sáb y dom como libres, o deja 2 días de margen para que se pueda saltar cualquier par de días.</p>`}
       <div class="dlg-actions">
         <button class="btn" type="button" data-action="close">Cancelar</button>
         <button class="btn primary" type="submit">Guardar hábito</button>
@@ -682,7 +807,7 @@ function openManage(id) {
   const mine = h.owner === me;
   openDialog(`
     <h2>${esc(h.emoji || '')} ${esc(h.name)}</h2>
-    <p class="dlg-lead">De ${esc(nameOf(h.owner))}. ${esc(rulesText(h))} ${tl.alive ? `Racha actual: ${tl.streak} ${plural(tl.streak, 'día', 'días')}.` : 'La racha está cortada.'}</p>
+    <p class="dlg-lead">De ${esc(nameOf(h.owner))}. ${esc(rulesText(h))} ${tl.alive ? `Racha actual: ${streakText(tl)}.` : 'La racha está cortada.'}</p>
     <div class="manage-actions">
       <button class="btn" data-action="edit-habit" data-id="${h.id}">Editar hábito</button>
       ${h.status === 'active' ? `<button class="btn" data-action="finish" data-id="${h.id}" ${mine ? '' : 'disabled'}>Terminar hábito</button>` : ''}
@@ -697,9 +822,9 @@ function finishInfo(h) {
   const t = today();
   const sinceStart = diffDays(h.start, t) + 1;
   const min = Number(state.settings.minDaysToComplete) || 0;
-  const finalTier = milestone(Math.max(0, tierIndexForDays(tl.streak)));
+  const finalTier = milestone(Math.max(0, tierIndexForDays(streakDays(tl))));
   const quitTier = milestone(Math.max(0, tierIndexForDays(sinceStart)));
-  return { tl, sinceStart, min, canComplete: tl.alive && tl.streak >= min, finalTier, quitTier };
+  return { tl, sinceStart, min, canComplete: tl.alive && streakDays(tl) >= min, finalTier, quitTier };
 }
 
 function openFinish(id) {
@@ -709,13 +834,15 @@ function openFinish(id) {
   const partner = nameOf(other(h.owner));
   const why = !f.tl.alive
     ? 'Para darlo por logrado, la racha tiene que estar activa.'
-    : `Se puede desde los ${f.min} días de racha (vas en ${f.tl.streak}).`;
+    : isWeekly(h)
+      ? `Se puede desde las ${Math.ceil(f.min / 7)} semanas de racha (vas en ${f.tl.streak}).`
+      : `Se puede desde los ${f.min} días de racha (vas en ${f.tl.streak}).`;
   const finalText = h.rewards === false
     ? 'El hábito ya es parte de tu vida. Como no tiene premios, se cierra sin regalo final.'
     : `El hábito ya es parte de tu vida. Recibes un último regalo de ${esc(partner)}: «${esc(f.finalTier.name)}», del nivel de tu racha.`;
   openDialog(`
     <h2>Terminar «${esc(h.name)}»</h2>
-    <p class="dlg-lead">Llevas ${f.sinceStart} ${plural(f.sinceStart, 'día', 'días')} con este hábito${f.tl.alive ? ` y una racha de ${f.tl.streak} ${plural(f.tl.streak, 'día marcado', 'días marcados')}` : ''}.</p>
+    <p class="dlg-lead">Llevas ${f.sinceStart} ${plural(f.sinceStart, 'día', 'días')} con este hábito${f.tl.alive ? ` y una racha de ${milestoneText(h, streakDays(f.tl))}` : ''}.</p>
 
     <div class="choice">
       <h3>Lo logré</h3>
@@ -862,7 +989,7 @@ function finishDone(id) {
         createdAt: t, deliveredAt: null, note: '',
       });
     }
-    addLog(s, `${s.people[x.owner].name} logró «${x.name}» después de ${f.tl.streak} días de racha. 🎉`);
+    addLog(s, `${s.people[x.owner].name} logró «${x.name}» después de ${streakText(f.tl)} de racha. 🎉`);
   });
   closeDialog();
   toast(h.rewards === false ? '¡Felicitaciones! Hábito logrado.' : '¡Felicitaciones! El regalo final quedó en «Por entregar».');
@@ -938,7 +1065,8 @@ async function importBackup(file) {
 const actions = {
   close: () => closeDialog(),
   settings: () => openSettings(),
-  'new-habit': () => openHabitForm(),
+  'new-habit': () => openFreqPicker(),
+  'new-habit-freq': (d) => openHabitForm(null, d.freq),
   'edit-habit': (d) => openHabitForm(d.id),
   manage: (d) => openManage(d.id),
   check: (d) => setDay(d.id, today()),
@@ -991,7 +1119,7 @@ const forms = {
       if (x) {
         Object.assign(x, data);
       } else {
-        s.habits.push({ id: newId, ...data, rewards: !!fd.get('rewards'), checks: {}, status: 'active', createdAt: new Date().toISOString() });
+        s.habits.push({ id: newId, ...data, freq: fd.get('freq') === 'weekly' ? 'weekly' : 'daily', rewards: !!fd.get('rewards'), checks: {}, status: 'active', createdAt: new Date().toISOString() });
         addLog(s, `${s.people[data.owner].name} empezó «${data.name}».`);
       }
     });

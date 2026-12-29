@@ -284,6 +284,7 @@ button.day { cursor: pointer; }
 .day.s-pending i { border-color: var(--pc); border-style: dashed; }
 .day.s-none i { opacity: 0.35; }
 .day.is-today { color: var(--ink); }
+.day.wk-start { border-left: 1.5px solid var(--line); }
 
 .ended { margin-top: 18px; }
 .ended summary, .history summary, .delivered summary { cursor: pointer; color: var(--muted); font-weight: 600; }
